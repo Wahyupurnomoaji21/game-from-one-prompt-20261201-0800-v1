@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NEON SNAKE — built from one prompt</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #070312; height: 100%; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center;
+         font-family: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace; }
+  #wrap { position: relative; width: 1280px; height: 720px; }
+  canvas { display: block; width: 1280px; height: 720px; border-radius: 18px;
+           box-shadow: 0 0 60px rgba(124, 58, 237, .45), 0 0 140px rgba(34, 211, 238, .18); }
+  #hud { position: absolute; top: 18px; left: 26px; right: 26px; display: flex;
+         justify-content: space-between; color: #e7e5ff; font-size: 22px;
+         letter-spacing: 2px; text-shadow: 0 0 12px rgba(34, 211, 238, .8); }
+  #hud b { color: #22d3ee; }
+  #hint { position: absolute; bottom: 16px; left: 0; right: 0; text-align: center;
+          color: #8b87b8; font-size: 15px; letter-spacing: 3px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="1280" height="720"></canvas>
+  <div id="hud"><span>NEON&nbsp;SNAKE</span><span>SCORE&nbsp;<b id="score">0</b></span><span>BEST&nbsp;<b id="best">0</b></span></div>
+  <div id="hint">ARROWS / WASD TO STEER &nbsp;·&nbsp; SPACE TO RESTART</div>
+</div>
+<script>
+"use strict";
+/* NEON SNAKE — one prompt, one file, zero dependencies.
+   Prompt: "Build a tiny neon Snake browser game: dark grid, glowing snake,
+   arrow keys/WASD, food grows the snake, score + best, game over screen,
+   restart with Space." */
+const cv = document.getElementById("game");
+const ctx = cv.getContext("2d");
+const scoreEl = document.getElementById("score");
+const bestEl = document.getElementById("best");
+
+const COLS = 32, ROWS = 18, CELL = 40;
+const OX = 0, OY = 0; // canvas is exactly COLS*CELL x ROWS*CELL
+
+// Seeded RNG so every run plays the same demo (deterministic screenshots).
+let seed = 1337;
+function rnd() { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }
+
+const state = {
+  snake: [{ x: 8, y: 9 }, { x: 7, y: 9 }, { x: 6, y: 9 }],
+  dir: { x: 1, y: 0 },
+  queue: [],
+  food: { x: 20, y: 9 },
+  score: 0,
+  best: 0,
+  alive: true,
+  step: 0,
+  particles: [],
+  flash: 0,
+};
+
+function placeFood() {
+  for (;;) {
+    const f = { x: Math.floor(rnd() * COLS), y: Math.floor(rnd() * ROWS) };
+    if (!state.snake.some(s => s.x === f.x && s.y === f.y)) { state.food = f; return; }
+  }
+}
+placeFood();
+
+function burst(x, y, color) {
+  for (let i = 0; i < 26; i++) {
+    const a = rnd() * Math.PI * 2, sp = 1 + rnd() * 4;
+    state.particles.push({ x: x * CELL + CELL / 2, y: y * CELL + CELL / 2,
+      vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1, color });
+  }
+}
+
+function tick() {
+  if (!state.alive) return;
+  state.step++;
+  while (state.queue.length) {
+    const d = state.queue.shift();
+    if (d.x !== -state.dir.x || d.y !== -state.dir.y) { state.dir = d; break; }
+  }
+  const head = { x: state.snake[0].x + state.dir.x, y: state.snake[0].y + state.dir.y };
+  if (head.x < 0 || head.y < 0 || head.x >= COLS || head.y >= ROWS ||
+      state.snake.some(s => s.x === head.x && s.y === head.y)) {
+    state.alive = false;
+    state.flash = 1;
+    state.best = Math.max(state.best, state.score);
+    bestEl.textContent = state.best;
+    return;
+  }
+  state.snake.unshift(head);
+  if (head.x === state.food.x && head.y === state.food.y) {
+    state.score += 10;
+    scoreEl.textContent = state.score;
+    burst(head.x, head.y, "#f472b6");
+    placeFood();
+  } else {
+    state.snake.pop();
+  }
+}
+
+// Demo autopilot: steer toward the food, avoid walls and the body.
+function autopilot() {
+  if (!state.alive) return;
+  const h = state.snake[0], f = state.food;
+  const options = [
+    { x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 },
+  ].filter(d => !(d.x === -state.dir.x && d.y === -state.dir.y));
+  let best = null, bestScore = -1e9;
+  for (const d of options) {
+    const nx = h.x + d.x, ny = h.y + d.y;
+    if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS) continue;
+    if (state.snake.some(s => s.x === nx && s.y === ny)) continue;
+    const dist = Math.abs(f.x - nx) + Math.abs(f.y - ny);
+    const s = -dist * 10 + rnd() * 2;
+    if (s > bestScore) { bestScore = s; best = d; }
+  }
+  if (best) state.queue.push(best);
+}
+
+function drawGrid() {
+  ctx.fillStyle = "#070312";
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.strokeStyle = "rgba(124,58,237,0.16)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let x = 0; x <= COLS; x++) { ctx.moveTo(x * CELL + .5, 0); ctx.lineTo(x * CELL + .5, cv.height); }
+  for (let y = 0; y <= ROWS; y++) { ctx.moveTo(0, y * CELL + .5); ctx.lineTo(cv.width, y * CELL + .5); }
+  ctx.stroke();
+  // soft vignette glow corners
+  const g = ctx.createRadialGradient(640, 360, 120, 640, 360, 780);
+  g.addColorStop(0, "rgba(34,211,238,0.05)");
+  g.addColorStop(1, "rgba(0,0,0,0.35)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, cv.width, cv.height);
+}
+
+function draw() {
+  drawGrid();
+  // food: pulsing pink orb
+  const pulse = 1 + Math.sin(state.step * 0.35) * 0.15;
+  const fx = state.food.x * CELL + CELL / 2, fy = state.food.y * CELL + CELL / 2;
+  ctx.save();
+  ctx.shadowColor = "#f472b6"; ctx.shadowBlur = 26;
+  ctx.fillStyle = "#f472b6";
+  ctx.beginPath(); ctx.arc(fx, fy, 11 * pulse, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#fff";
+  ctx.beginPath(); ctx.arc(fx - 3, fy - 3, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  // snake: cyan-to-violet gradient body with glow
+  for (let i = state.snake.length - 1; i >= 0; i--) {
+    const s = state.snake[i];
+    const t = i / Math.max(1, state.snake.length - 1);
+    const r = Math.floor(34 + (124 - 34) * t);
+    const g = Math.floor(211 - (211 - 58) * t);
+    const b = Math.floor(238 - (238 - 237) * t);
+    const cx = s.x * CELL + CELL / 2, cy = s.y * CELL + CELL / 2;
+    const rad = i === 0 ? 17 : 15 - Math.min(6, i * 0.25);
+    ctx.save();
+    ctx.shadowColor = `rgb(${r},${g},${b})`;
+    ctx.shadowBlur = 18;
+    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    if (i === 0) {
+      ctx.fillStyle = "#070312";
+      const ex = state.dir.x * 6, ey = state.dir.y * 6;
+      ctx.beginPath(); ctx.arc(cx + ex - ey * 0.7, cy + ey - ex * 0.7, 3.4, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx + ex + ey * 0.7, cy + ey + ex * 0.7, 3.4, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  // particles
+  for (const p of state.particles) {
+    ctx.globalAlpha = Math.max(0, p.life);
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x - 3, p.y - 3, 6, 6);
+  }
+  ctx.globalAlpha = 1;
+  if (!state.alive) {
+    ctx.fillStyle = "rgba(7,3,18,0.72)";
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#f472b6";
+    ctx.shadowColor = "#f472b6"; ctx.shadowBlur = 30;
+    ctx.font = "700 74px 'JetBrains Mono', monospace";
+    ctx.fillText("GAME OVER", 640, 330);
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = "#e7e5ff";
+    ctx.font = "700 30px 'JetBrains Mono', monospace";
+    ctx.fillText(`SCORE ${state.score}  ·  BEST ${state.best}`, 640, 400);
+    ctx.fillStyle = "#8b87b8";
+    ctx.font = "20px 'JetBrains Mono', monospace";
+    ctx.fillText("PRESS SPACE TO PLAY AGAIN", 640, 452);
+  }
+  if (state.flash > 0) {
+    ctx.fillStyle = `rgba(244,114,182,${state.flash * 0.25})`;
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    state.flash *= 0.85;
+  }
+}
+
+function updateParticles() {
+  for (const p of state.particles) {
+    p.x += p.vx; p.y += p.vy; p.vx *= 0.96; p.vy *= 0.96; p.life -= 0.03;
+  }
+  state.particles = state.particles.filter(p => p.life > 0);
+}
+
+function reset() {
+  state.snake = [{ x: 8, y: 9 }, { x: 7, y: 9 }, { x: 6, y: 9 }];
+  state.dir = { x: 1, y: 0 };
+  state.queue = [];
+  state.score = 0;
+  state.alive = true;
+  state.particles = [];
+  scoreEl.textContent = "0";
+  seed = 1337;
+  placeFood();
+}
+
+const KEYS = {
+  ArrowUp: { x: 0, y: -1 }, KeyW: { x: 0, y: -1 },
+  ArrowDown: { x: 0, y: 1 }, KeyS: { x: 0, y: 1 },
+  ArrowLeft: { x: -1, y: 0 }, KeyA: { x: -1, y: 0 },
+  ArrowRight: { x: 1, y: 0 }, KeyD: { x: 1, y: 0 },
+};
+addEventListener("keydown", e => {
+  if (e.code === "Space") { if (!state.alive) reset(); e.preventDefault(); return; }
+  const d = KEYS[e.code];
+  if (d) { state.queue.push(d); e.preventDefault(); }
+});
+
+const params = new URLSearchParams(location.search);
+const DEMO = params.get("demo") === "1";
+const AT = params.get("t");
+
+// Deterministic snapshot mode: fast-forward the simulation to time t (ms)
+// so a headless screenshot shows a real, exact gameplay state.
+if (AT !== null) {
+  const steps = Math.floor(Number(AT) / 110);
+  for (let i = 0; i < steps; i++) { autopilot(); tick(); updateParticles(); }
+  draw();
+} else {
+  let last = 0;
+  function loop(ts) {
+    if (ts - last >= 110) { last = ts; if (DEMO) autopilot(); tick(); }
+    updateParticles();
+    draw();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
